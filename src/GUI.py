@@ -1,10 +1,12 @@
 import flet as ft
 from enum import Enum
 from typing import TypedDict, List, Dict, Union, Any
-from SEND_MSG import send_whatsapp_message, send_whatsapp_multi_messages
+from collections import deque
+from SEND_MSG import send_whatsapp_message, send_whatsapp_multi_messages, clear_whatsapp_session
 import json
 import os
 import shutil
+
 
 class Colors(Enum):
     """
@@ -38,6 +40,7 @@ class Colors(Enum):
     SAVE = '#1072A1'
     SEND_ALL = '#318A6A'
 
+
 class TabRow(TypedDict):
     student_name: str
     parent_number: str
@@ -46,18 +49,20 @@ class TabRow(TypedDict):
     locked: bool
     code: str
 
+
 class Tab(TypedDict):
     name: str
     rows: List[TabRow]
+
 
 class Gui:
     """
     The class of gui.
     """
 
-    DATA_DIR: str = "tabs_data" # The Folder name to save file's.
+    DATA_DIR: str = "tabs_data"  # The Folder name to save file's.
 
-    def ensure_data_dir(self)->None:
+    def ensure_data_dir(self) -> None:
         """
         this method makes sure 'tabs_data' folder is existed if not creates one.
         :return: None
@@ -66,7 +71,7 @@ class Gui:
             os.makedirs(self.DATA_DIR)
 
     @staticmethod
-    def safe_filename(name: str)->str:
+    def safe_filename(name: str) -> str:
         """
         Removes characters that are not allowed in file names,
         so the tab name can be used directly as a file name.
@@ -76,7 +81,7 @@ class Gui:
         cleaned = "".join(c for c in name if c not in '<>:"/\\|?*').strip()
         return cleaned if cleaned else "Untitled"
 
-    def tab_file_path(self, tab_name: str)->str:
+    def tab_file_path(self, tab_name: str) -> str:
         """
         It creates path of  tab name (json) file .
         :param tab_name: name of the tab
@@ -85,19 +90,24 @@ class Gui:
 
         return os.path.join(self.DATA_DIR, f"{Gui.safe_filename(tab_name)}.json")
 
-    def write_tab_file(self, tab:Dict)->None:
+    def write_tab_file(self, tab: Dict) -> None:
         """
-        Writes the current in-memory rows of a tab to disk,
+        Writes the current in-memory rows of a tab to disk (safely, through a temp file),
         overwriting the existing file for that tab name.
         :return: None
         """
 
         self.ensure_data_dir()
         data = {"rows": tab["rows"]}
-        with open(self.tab_file_path(tab["name"]), "w", encoding="utf-8") as f:
+        path = self.tab_file_path(tab["name"])
+        tmp_path = path + ".tmp"
+
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
 
-    def delete_tab_file(self, tab:Dict)->None:
+        os.replace(tmp_path, path)
+
+    def delete_tab_file(self, tab: Dict) -> None:
         """
         Delete tab.json file if it existed .
         :param tab: Tab to get his file path to del. it.
@@ -108,7 +118,7 @@ class Gui:
         if os.path.exists(path):
             os.remove(path)
 
-    def rename_tab_file(self, old_name: str, new_name:str)->None:
+    def rename_tab_file(self, old_name: str, new_name: str) -> None:
         """
         Renames the file on disk so the file name keeps
         matching the tab name after a rename.
@@ -126,7 +136,7 @@ class Gui:
             except FileExistsError:
                 self.show_message("Rename failed: another tab already uses this file name")
 
-    def load_tabs_from_disk(self)->None:
+    def load_tabs_from_disk(self) -> None:
         """
         Loads tabs from the tabs_data folder, Each .json file
         becomes one tab, with the file name (minus .json) as
@@ -154,7 +164,6 @@ class Gui:
             path = os.path.join(self.DATA_DIR, filename)
             try:
                 with open(path, "r", encoding="utf-8") as f:
-
                     data = json.load(f)
             except (json.decoder.JSONDecodeError, FileNotFoundError, PermissionError, OSError):
                 shutil.rmtree('tabs_data', ignore_errors=True)
@@ -170,7 +179,7 @@ class Gui:
 
         self.tabs = tabs
 
-    def normalize_row(self, row: Dict[str,Any])->None:
+    def normalize_row(self, row: Dict[str, Any]) -> None:
         """
         Converts an old-format row (parent_numbers / messages
         as lists) into the current single-value format
@@ -179,9 +188,8 @@ class Gui:
         """
 
         if "parent_numbers" in row:
-
             old_values = row.pop("parent_numbers")
-            row.setdefault("parent_number", old_values[0] if old_values else "" )
+            row.setdefault("parent_number", old_values[0] if old_values else "")
 
         if "messages" in row:
             old_values = row.pop("messages")
@@ -194,23 +202,25 @@ class Gui:
         row.setdefault("locked", False)
         row.setdefault("code", "")
 
-    def save_all_tabs(self):
+    def save_tab(self, tab_index: int) -> None:
         """
-        Writes every tab's current rows to its file.
-        This is the ONLY place regular row edits get
-        persisted to disk (triggered by the Save button).
+        Saves one tab to its file right away (called after every change).
+        :param tab_index: the index of the tab to save.
+        :return: None
         """
 
-        for tab in self.tabs:
-            self.write_tab_file(tab)
+        if 0 <= tab_index < len(self.tabs):
+            self.write_tab_file(self.tabs[tab_index])
 
     def __init__(self, page: ft.Page):
 
         self.page = page
         self.tabs: List[Tab] = []
+        self.lock_buttons: List[ft.IconButton] = []
+        self.is_sending = False
+        self.snack = None
         self.page.padding = 0
         self.page.bgcolor = Colors.MAIN_COLOR.value
-
 
         self.selected_index = 0
         self.button_data = [
@@ -223,7 +233,6 @@ class Gui:
         self.buttons = []
 
         for index, (text, icon) in enumerate(self.button_data):
-
             button = self.create_sidebar_button(
                 index,
                 text,
@@ -231,7 +240,6 @@ class Gui:
             )
 
             self.buttons.append(button)
-
 
         self.sidebar = ft.Container(
             width=230,
@@ -272,22 +280,20 @@ class Gui:
             ),
         )
 
-
         self.main_content = ft.AnimatedSwitcher(
 
             content=self.get_page_content(0),
 
             transition=ft.AnimatedSwitcherTransition.SCALE,
 
-            duration=400,
-            reverse_duration=250,
+            duration=150,
+            reverse_duration=100,
 
             switch_in_curve=ft.AnimationCurve.EASE_OUT_CUBIC,
             switch_out_curve=ft.AnimationCurve.EASE_IN_CUBIC,
 
             expand=True,
         )
-
 
         self.main = ft.Container(
             expand=True,
@@ -326,7 +332,7 @@ class Gui:
 
         self.page.add(self.layout)
 
-    def create_sidebar_button(self, index: int, text: str, icon: ft.Icon )->ft.Container:
+    def create_sidebar_button(self, index: int, text: str, icon: ft.Icon) -> ft.Container:
         """
          This method creates a sidebar button.
         :param index: The button index to show if this button is selected.
@@ -430,7 +436,7 @@ class Gui:
 
         self.main_content.update()
 
-    def get_page_content(self, index: int)->Union[ft.Container, ft.Row, ft.Column]:
+    def get_page_content(self, index: int) -> Union[ft.Container, ft.Row, ft.Column]:
         """
         It returns the page content according to index .
         :param index: the index of page.
@@ -449,14 +455,15 @@ class Gui:
         if index == 3:
             return self.settings_page()
 
-    def home_page(self)->ft.Column:
+    def home_page(self) -> ft.Column:
         """
-        loads tabs from the disk first then create the home page content [ tabs, action bar],
-        in tabs file name == tab name
+        loads tabs from the disk only once (first time), then creates the home page content
+        [ tabs, action bar], in tabs file name == tab name
         :return: ft.Column
         """
 
-        self.load_tabs_from_disk()
+        if not self.tabs:
+            self.load_tabs_from_disk()
 
         self.selected_tab = 0
 
@@ -466,7 +473,7 @@ class Gui:
 
             transition=ft.AnimatedSwitcherTransition.FADE,
 
-            duration=250,
+            duration=100,
 
             switch_in_curve=ft.AnimationCurve.EASE_OUT,
 
@@ -513,9 +520,9 @@ class Gui:
             ],
         )
 
-    def create_action_bar(self)->ft.Container:
+    def create_action_bar(self) -> ft.Container:
         """
-        Creates action bar content and add [LockAll, UnlockAll, Reveres, Save, SendALL] button's to action bar
+        Creates action bar content and add [LockAll, UnlockAll, Reveres, SendALL] button's to action bar
         and give to button's their function.
         :return: ft.Container
         """
@@ -590,25 +597,6 @@ class Gui:
             on_click=self.reverse_locks,
         )
 
-        save_button = ft.Button(
-            "Save",
-            icon=ft.Icons.SAVE,
-            width=90,
-            height=40,
-            style=ft.ButtonStyle(
-                color=Colors.TEXT_COLOR.value,
-                bgcolor=Colors.SAVE.value,
-                shape=ft.RoundedRectangleBorder(
-                    radius=10,
-                ),
-                padding=ft.Padding.symmetric(
-                    horizontal=16,
-                ),
-            ),
-
-            on_click=self.save_all_tabs,
-        )
-
         send_all_button = ft.Button(
             "Send All",
             icon=ft.Icons.SEND,
@@ -625,13 +613,13 @@ class Gui:
                 ),
 
             ),
-            on_click=lambda e: self.send_all_click(),
+            on_click=self.send_all_click,
 
         )
 
         return ft.Container(
 
-            width=617,
+            width=530,
             height=64,
 
             alignment=ft.Alignment.CENTER,
@@ -659,27 +647,41 @@ class Gui:
                     lock_all_button,
                     unlock_all_button,
                     reverse_button,
-                    save_button,
                     send_all_button,
                 ],
             ),
         )
 
-    def send_all_click(self)->None:
+    async def send_all_click(self, e=None) -> None:
         """
-        Send all unlocked msg in selected tab only and if sending failed it show snack bar of error.
+        Send all unlocked msg in selected tab only, shows an error message if some failed.
         :return: None
         """
+
+        if self.is_sending:
+            self.show_message("Another sending is still running, please wait")
+            return
+
+        self.is_sending = True
+        tab = self.tabs[self.selected_tab]
+
         try:
-            send_whatsapp_multi_messages(self.tabs[self.selected_tab]["rows"])
+            failed = await send_whatsapp_multi_messages(tab["rows"])
         except Exception as ex:
             self.show_message(f"Failed to send messages: {ex}")
             return
+        finally:
+            self.is_sending = False
 
-        self.refresh_current_tab()
+            if tab in self.tabs:
+                self.write_tab_file(tab)
+
+        if failed:
+            self.show_message("Failed: " + ", ".join(failed))
+
         self.update_quick_view()
 
-    def create_tab_content(self, tab_index: int)->ft.Column:
+    def create_tab_content(self, tab_index: int) -> ft.Column:
         """
         Create tab content if file manually changed reset data in tool then create add student button and student row,
         add them to home page .
@@ -688,7 +690,7 @@ class Gui:
         """
         try:
             tab = self.tabs[tab_index]
-        except IndexError :
+        except IndexError:
             shutil.rmtree('tabs_data', ignore_errors=True)
             self.ensure_data_dir()
             self.load_tabs_from_disk()
@@ -696,10 +698,11 @@ class Gui:
                 tab_index = 0
             tab = self.tabs[tab_index]
 
+        self.lock_buttons = []
+
         controls = []
 
         for row_index in range(len(tab["rows"])):
-
             controls.append(self.create_student_row(tab_index, row_index))
 
         add_student_button = ft.Container(
@@ -713,11 +716,6 @@ class Gui:
             alignment=ft.Alignment.CENTER,
 
             ink=True,
-
-            animate=ft.Animation(
-                duration=200,
-                curve=ft.AnimationCurve.EASE_OUT,
-            ),
 
             on_click=lambda e:
             self.add_student(tab_index),
@@ -759,8 +757,7 @@ class Gui:
             controls=controls,
         )
 
-
-    def create_student_row(self, tab_index: int, row_index: int)->ft.Container:
+    def create_student_row(self, tab_index: int, row_index: int) -> ft.Container:
         """
         Create student row add text field to row , each data input updated in row data
         :param tab_index:  The index of tab.
@@ -769,6 +766,9 @@ class Gui:
         """
 
         row_data = self.tabs[tab_index]["rows"][row_index]
+
+        async def on_send(e):
+            await self.send_student(tab_index, row_index)
 
         student_name = ft.TextField(
 
@@ -791,7 +791,7 @@ class Gui:
             expand=True,
 
             on_change=lambda e:
-            self.update_row_data(tab_index,row_index,"student_name",e.control.value,),
+            self.update_row_data(tab_index, row_index, "student_name", e.control.value, ),
         )
 
         parent_number = ft.TextField(
@@ -818,13 +818,17 @@ class Gui:
 
             expand=True,
 
-            on_change=lambda e: self.update_row_data(tab_index, row_index,"parent_number", e.control.value))
+            on_change=lambda e: self.update_row_data(tab_index, row_index, "parent_number", e.control.value))
 
         message = ft.TextField(
 
             value=row_data["message"],
 
             hint_text="Message",
+            multiline=True,
+            shift_enter=True,
+            min_lines=1,
+            max_lines=4,
 
             border=ft.InputBorder.NONE,
 
@@ -836,15 +840,14 @@ class Gui:
                 color="#9B96B5",
             ),
 
-            height=42,
-
             content_padding=ft.Padding.symmetric(
                 horizontal=12,
+                vertical=11,
             ),
 
             expand=True,
 
-            on_change=lambda e:self.update_row_data(tab_index, row_index, "message", e.control.value,))
+            on_change=lambda e: self.update_row_data(tab_index, row_index, "message", e.control.value, ))
 
         code_text = ft.TextField(
             value=row_data["code"],
@@ -867,7 +870,7 @@ class Gui:
                 horizontal=12,
             ),
             expand=True,
-            on_change=lambda e:self.update_row_data(tab_index, row_index, "code", e.control.value))
+            on_change=lambda e: self.update_row_data(tab_index, row_index, "code", e.control.value))
 
         code_container = ft.Container(
 
@@ -880,6 +883,29 @@ class Gui:
             content=code_text,
         )
 
+        lock_button = ft.IconButton(
+
+            icon=(
+                ft.Icons.LOCK
+                if row_data["locked"]
+                else ft.Icons.LOCK_OPEN_OUTLINED
+            ),
+
+            icon_size=19,
+
+            icon_color=Colors.ICON_COLOR.value,
+
+            tooltip=(
+                "Unlock"
+                if row_data["locked"]
+                else "Lock"
+            ),
+
+            on_click=lambda e: self.toggle_row_lock(tab_index, row_index, e.control),
+        )
+
+        self.lock_buttons.append(lock_button)
+
         row_container = ft.Container(
             bgcolor=Colors.ROW_COLOR.value,
             border_radius=12,
@@ -891,11 +917,6 @@ class Gui:
                 bottom=8,
             ),
 
-            animate=ft.Animation(
-                duration=250,
-                curve=ft.AnimationCurve.EASE_OUT,
-            ),
-
             content=ft.Row(
 
                 spacing=8,
@@ -904,25 +925,7 @@ class Gui:
                 ft.CrossAxisAlignment.CENTER,
 
                 controls=[
-                    ft.IconButton(
-
-                        icon=(
-                            ft.Icons.LOCK
-                            if row_data["locked"]
-                            else ft.Icons.LOCK_OPEN_OUTLINED
-                        ),
-
-                        icon_size=19,
-
-                        icon_color=Colors.ICON_COLOR.value,
-
-                        tooltip=(
-                            "Unlock"
-                            if row_data["locked"]
-                            else "Lock"
-                        ),
-
-                        on_click=lambda e:self.toggle_row_lock(tab_index, row_index, e.control,)),
+                    lock_button,
 
                     ft.IconButton(
 
@@ -934,7 +937,7 @@ class Gui:
 
                         tooltip="Delete student",
 
-                        on_click=lambda e:self.delete_student(tab_index, row_index),
+                        on_click=lambda e: self.delete_student(tab_index, row_index),
                     ),
 
                     ft.Container(
@@ -975,7 +978,7 @@ class Gui:
                             ),
                         ),
 
-                        on_click=lambda e:self.send_student(tab_index, row_index),
+                        on_click=on_send,
                     ),
                 ],
             ),
@@ -985,11 +988,11 @@ class Gui:
 
     def toggle_row_lock(self, tab_index, row_index, lock_button):
         """
-
-        :param tab_index:
-        :param row_index:
-        :param lock_button:
-        :return:
+        Toggle the lock of one student row and update only its lock icon.
+        :param tab_index: the index of the tab.
+        :param row_index: the index of the row.
+        :param lock_button: the lock button control to update.
+        :return: None
         """
 
         row_data = self.tabs[tab_index]["rows"][row_index]
@@ -1008,49 +1011,69 @@ class Gui:
             else "Lock"
         )
 
+        self.save_tab(tab_index)
+
         lock_button.update()
 
-    def lock_all(self)->None:
+    def set_all_locks(self, fn) -> None:
+        """
+        Change the lock state of every row in the selected tab using fn(old_state) -> new_state,
+        and update only the lock icons (no rebuild of the rows).
+        :param fn: function that takes the old locked value and returns the new one.
+        :return: None
+        """
+
+        rows = self.tabs[self.selected_tab]["rows"]
+
+        for row_data, button in zip(rows, self.lock_buttons):
+            row_data["locked"] = fn(row_data["locked"])
+
+            button.icon = (
+                ft.Icons.LOCK
+                if row_data["locked"]
+                else ft.Icons.LOCK_OPEN_OUTLINED
+            )
+
+            button.tooltip = "Unlock" if row_data["locked"] else "Lock"
+
+        self.save_tab(self.selected_tab)
+
+        self.tab_content.update()
+
+    def lock_all(self) -> None:
         """
         Lock all student row's in the selected tab only.
         :return: None
         """
 
-        for student_row in self.tabs[self.selected_tab]["rows"]:
-            student_row["locked"] = True
+        self.set_all_locks(lambda old: True)
 
-        self.refresh_current_tab()
-
-    def unlock_all(self):
+    def unlock_all(self) -> None:
         """
         Unlock all student row's in the selected tab only.
         :return: None
         """
 
-        for student_row in self.tabs[self.selected_tab]["rows"]:
-            student_row["locked"] = False
+        self.set_all_locks(lambda old: False)
 
-        self.refresh_current_tab()
-
-    def reverse_locks(self)->None:
+    def reverse_locks(self) -> None:
         """
         Reverse lock state in selected tab only.
         :return: None
         """
 
-        for student_row in self.tabs[self.selected_tab]["rows"]:
-                student_row["locked"] = not student_row["locked"]
+        self.set_all_locks(lambda old: not old)
 
-        self.refresh_current_tab()
-
-    def add_student(self, tab_index: int)->None:
+    def add_student(self, tab_index: int) -> None:
         """
-        Add student row to tab index is tab_index
+        Add student row to tab index is tab_index (adds only the new row, no full rebuild).
         :param tab_index: The index of the tab to add student row to it.
         :return: None
         """
 
-        self.tabs[tab_index]["rows"].append({
+        rows = self.tabs[tab_index]["rows"]
+
+        rows.append({
             "student_name": "",
             "parent_number": "",
             "message": "",
@@ -1059,16 +1082,19 @@ class Gui:
             "code": "",
         })
 
+        self.save_tab(tab_index)
+
         if tab_index == self.selected_tab:
-            self.tab_content.content = (
-                self.create_tab_content(
-                    tab_index
+            column = self.tab_content.content
+
+            column.controls.insert(
+                len(rows) - 1,
+                self.create_student_row(tab_index, len(rows) - 1),
                 )
-            )
 
-            self.tab_content.update()
+            column.update()
 
-    def delete_student(self, tab_index: int, row_index :int)->None:
+    def delete_student(self, tab_index: int, row_index: int) -> None:
         """
         Delete the student row when clicked on 'x' button .
         :param tab_index: the index of the tab to del. student row from it.
@@ -1079,11 +1105,11 @@ class Gui:
         rows = self.tabs[tab_index]["rows"]
 
         if row_index < len(rows):
-
             rows.pop(row_index)
 
-        if tab_index == self.selected_tab:
+        self.save_tab(tab_index)
 
+        if tab_index == self.selected_tab:
             self.tab_content.content = (
                 self.create_tab_content(
                     tab_index
@@ -1092,7 +1118,7 @@ class Gui:
 
             self.tab_content.update()
 
-    def update_row_data(self, tab_index: int, row_index: int, key: str, value: str)->None:
+    def update_row_data(self, tab_index: int, row_index: int, key: str, value: str) -> None:
         """
         Update the row info. when data in TextBox change.
         :param tab_index: the index of the tab to update.
@@ -1104,6 +1130,8 @@ class Gui:
 
         self.tabs[tab_index]["rows"][row_index][key] = value
 
+        self.save_tab(tab_index)
+
     def refresh_current_tab(self):
 
         self.tab_content.content = (
@@ -1114,7 +1142,7 @@ class Gui:
 
         self.tab_content.update()
 
-    def send_student(self, tab_index: int, row_index: int)->None:
+    async def send_student(self, tab_index: int, row_index: int) -> None:
         """
         send a student message to the selected student row only.
         :param tab_index: the index of the tab the row of student in it.
@@ -1122,29 +1150,69 @@ class Gui:
         :return: None
         """
 
+        if self.is_sending:
+            self.show_message("Another sending is still running, please wait")
+            return
+
         row_data = self.tabs[tab_index]["rows"][row_index]
 
-        try:
-            send_whatsapp_message(row_data['locked'], row_data["parent_number"], row_data["message"])
+        if row_data["locked"]:
+            self.show_message("This student is locked")
+            return
 
+        if len(row_data["parent_number"]) != 11:
+            self.show_message("Parent number must be 11 digits")
+            return
+
+        if not row_data["message"]:
+            self.show_message("Message is empty")
+            return
+
+        self.is_sending = True
+
+        try:
+            ok = await send_whatsapp_message(
+                row_data["locked"],
+                row_data["parent_number"],
+                row_data["message"],
+                row_data["student_name"],
+                row_data["code"],
+            )
         except Exception as e:
             self.show_message(f"Failed to send message: {e}")
             return
+        finally:
+            self.is_sending = False
+
+        row_data["sent"] = ok
+
+        self.save_tab(tab_index)
+
+        if not ok:
+            self.show_message("Failed to send message")
+
+        self.update_quick_view()
 
     def show_message(self, text: str):
         """
-        Shows a floating SnackBar message to the user.
+        Shows a floating SnackBar message to the user (only one SnackBar stays in the overlay).
         :param text: the message to display
         :return: None
         """
 
-        snack = ft.SnackBar(content=ft.Text(text, color=Colors.TEXT_COLOR.value), bgcolor=Colors.RED_COLOR.value)
+        if self.snack is not None and self.snack in self.page.overlay:
+            self.page.overlay.remove(self.snack)
 
-        self.page.overlay.append(snack)
-        snack.open = True
+        self.snack = ft.SnackBar(
+            content=ft.Text(text, color=Colors.TEXT_COLOR.value),
+            bgcolor=Colors.RED_COLOR.value,
+        )
+
+        self.page.overlay.append(self.snack)
+        self.snack.open = True
         self.page.update()
 
-    def refresh_tabs(self, update: bool=True)->None:
+    def refresh_tabs(self, update: bool = True) -> None:
         """
         Creates tabs button, 'x' button to del tabs ,
         '+' button to add student row and pencil icon to rename tab
@@ -1168,11 +1236,11 @@ class Gui:
 
                 bgcolor=(Colors.TAB_ACTIVE_COLOR.value if is_selected else Colors.TAB_COLOR.value),
 
-                animate=ft.Animation(duration=250, curve=ft.AnimationCurve.EASE_OUT),
+                animate=ft.Animation(duration=150, curve=ft.AnimationCurve.EASE_OUT),
 
                 ink=True,
 
-                on_click=lambda e, i=index:self.select_tab(i),
+                on_click=lambda e, i=index: self.select_tab(i),
 
                 content=ft.Row(
 
@@ -1286,7 +1354,7 @@ class Gui:
 
         self.tab_content.update()
 
-    def add_tab(self)->None:
+    def add_tab(self) -> None:
         """
         Create a new tab use when click on '+' tab button .
         :return: None
@@ -1299,7 +1367,6 @@ class Gui:
         existing_names = {t["name"] for t in self.tabs}
 
         while new_name in existing_names:
-
             number += 1
 
             new_name = f"Tab {number}"
@@ -1322,7 +1389,7 @@ class Gui:
 
         self.tab_content.update()
 
-    def rename_tab(self, index: int)->None:
+    def rename_tab(self, index: int) -> None:
         """
         Renames tab name when click on pencil button show dialog to type a new name on it.
         :param index: the index of the tab to rename.
@@ -1372,7 +1439,7 @@ class Gui:
 
         self.page.show_dialog(dialog)
 
-    def save_tab_name(self, index, name_field: ft.TextField, dialog: ft.AlertDialog)->None:
+    def save_tab_name(self, index, name_field: ft.TextField, dialog: ft.AlertDialog) -> None:
         """
         Make sure when rename a tab file name will be safe no collision will happen and saving it .
         :param index: the index of the tab to save.
@@ -1395,7 +1462,6 @@ class Gui:
         }
 
         if Gui.safe_filename(new_name) in other_names:
-
             name_field.error = "This name is already used by another tab"
 
             name_field.update()
@@ -1403,7 +1469,6 @@ class Gui:
             return
 
         if new_name != old_name:
-
             self.rename_tab_file(old_name, new_name)
 
             self.tabs[index]["name"] = new_name
@@ -1414,7 +1479,7 @@ class Gui:
 
         self.refresh_tabs()
 
-    def close_dialog(self, dialog: ft.AlertDialog)->None:
+    def close_dialog(self, dialog: ft.AlertDialog) -> None:
         """
         this method close dialog sent .
         :param dialog: the AlertDialog instance
@@ -1423,7 +1488,7 @@ class Gui:
         dialog.open = False
         self.page.update()
 
-    def delete_tab(self, index: int)->None:
+    def delete_tab(self, index: int) -> None:
         """
         this method del tab when click on "X" button and can't del. last tab and remove file of tab .
         :param index: index of tab to delete
@@ -1444,7 +1509,6 @@ class Gui:
         elif index == self.selected_tab:
 
             if self.selected_tab >= len(self.tabs):
-
                 self.selected_tab = (
                         len(self.tabs) - 1
                 )
@@ -1459,9 +1523,9 @@ class Gui:
 
         self.tab_content.update()
 
-    def quick_view_page(self)->ft.Container:
+    def quick_view_page(self) -> ft.Container:
         """
-        this method create quick view page a text field of sending msg history of last day.
+        this method create quick view page a text field of sending msg history.
         :return: ft.Container
         """
 
@@ -1476,15 +1540,15 @@ class Gui:
             content=self.quick_view_text_field,
         )
 
-    def update_quick_view(self)-> None:
+    def update_quick_view(self) -> None:
         """
-        this method update quick view page and save history of send msg info in the one day.
+        this method update quick view page with the last 300 lines of the sending history.
         :return: None
         """
 
         try:
             with open('PyWhatKit_DB.txt', 'r', encoding="utf-8") as f:
-                text = f.read()
+                text = "".join(deque(f, maxlen=300))
         except Exception:
             text = 'No msg sent yet.....'
 
@@ -1495,7 +1559,7 @@ class Gui:
         except RuntimeError:
             pass
 
-    def how_to_use_page(self)->ft.Container:
+    def how_to_use_page(self) -> ft.Container:
         """
         this method create how to use tool page is
          button when click on it  open how_to_use.md file if it not found will raise snack bar
@@ -1539,7 +1603,7 @@ class Gui:
 
         )
 
-    def open_file(self)->None:
+    def open_file(self) -> None:
         """
         this method is used to open how_to_use.md file if it not found will raise snack bar
         file is not exist.
@@ -1553,22 +1617,10 @@ class Gui:
         if os.path.exists(file_path):
             os.startfile(file_path)
         else:
-            try:
-                snack = ft.SnackBar(
-                    content=ft.Text('Sorry file not found, error happend, try to return '
-                                    '"how_to_use_en.md" file to right folder position in "assets folder"',
-                                    color=Colors.TEXT_COLOR.value),
-                    bgcolor=Colors.BLUE_COLOR.value,
-                )
+            self.show_message('Sorry file not found, error happend, try to return '
+                              '"how_to_use_en.md" file to right folder position in "assets folder"')
 
-                self.page.overlay.append(snack)
-                snack.open = True
-                self.page.update()
-
-            except Exception:
-                pass
-
-    def settings_page(self)-> ft.Container:
+    def settings_page(self) -> ft.Container:
         """
         this method create settings page content,
         a rest button del all data in tool when click on it with dialog to make's sure.
@@ -1612,7 +1664,7 @@ class Gui:
             ),
         )
 
-    def rest_program(self)->None:
+    def rest_program(self) -> None:
         """
         This method reset tool and del all students
         :return: None
@@ -1631,18 +1683,20 @@ class Gui:
 
     def reset_all_data(self, dialog: ft.AlertDialog) -> None:
         """
-        this method reset all data and close given dialog .
+        this method reset all data (students, history, WhatsApp session) and close given dialog .
         :return: None
         """
 
         shutil.rmtree('tabs_data', ignore_errors=True)
 
+        self.tabs = []
+
         try:
             os.remove('PyWhatKit_DB.txt')
-        except PermissionError:
-            pass
         except OSError:
             pass
 
         self.close_dialog(dialog)
 
+        if not clear_whatsapp_session():
+            self.show_message("WhatsApp session could not be deleted, close the browser and try again")
